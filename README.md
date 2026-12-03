@@ -13,10 +13,9 @@ there's two versions, grab whichever one you want from [releases](https://github
 - windows: [rip-windows.exe](https://github.com/geekbar666/rip/releases/latest/download/rip-windows.exe)
 - linux: [rip-linux](https://github.com/geekbar666/rip/releases/latest/download/rip-linux)
 
-### just the tui
+### just the tui (linux only)
 
-- windows: [rip-tui-windows.exe](https://github.com/geekbar666/rip/releases/latest/download/rip-tui-windows.exe)
-- linux: [rip-tui-linux](https://github.com/geekbar666/rip/releases/latest/download/rip-tui-linux)
+[rip-tui-linux](https://github.com/geekbar666/rip/releases/latest/download/rip-tui-linux)
 
 on linux make it runnable first
 
