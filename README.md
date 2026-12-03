@@ -2,37 +2,32 @@
 
 a minecraft launcher that looks like a terminal app... and the tui version actually is one
 
-there's two in here:
-- `rip` is the window version (linux + windows)
-- `rip-tui` runs in your terminal, same menus and same keys
-
 it launches vanilla, fabric, quilt, forge and neoforge. you can sign in with microsoft or just play offline, and add your own skins and capes with a 3d preview (it spins in the terminal too)
 
 ## get it
 
-grab `rip-tui` from [releases](https://github.com/geekbar666/rip/releases) and run it
+there's two versions, grab whichever one you want from [releases](https://github.com/geekbar666/rip/releases/latest)
+
+### just the window version
+
+- windows: [rip-windows.exe](https://github.com/geekbar666/rip/releases/latest/download/rip-windows.exe)
+- linux: [rip-linux](https://github.com/geekbar666/rip/releases/latest/download/rip-linux)
+
+### just the tui
+
+- windows: [rip-tui-windows.exe](https://github.com/geekbar666/rip/releases/latest/download/rip-tui-windows.exe)
+- linux: [rip-tui-linux](https://github.com/geekbar666/rip/releases/latest/download/rip-tui-linux)
+
+on linux make it runnable first
 
 ```
-chmod +x rip-tui
-./rip-tui
+chmod +x rip-tui-linux
+./rip-tui-linux
 ```
 
-or build both yourself with rust
+### or build it
 
 ```
-cargo build --release
+cargo build --release --bin rip
+cargo build --release --bin rip-tui
 ```
-
-you get `target/release/rip` and `target/release/rip-tui`
-
-## keys
-
-j k to move, l or enter to open, h or esc to go back, q to quit. press ? for the rest
-
-on the play screen you can drag your player around with the mouse
-
-## where stuff goes
-
-instances, skins, capes and accounts are saved in `~/.local/share/rip` (`%APPDATA%\rip` on windows). set `RIP_DATA` if you want them somewhere else
-
-the window version comes with jetbrains mono, its license is in `assets/fonts`

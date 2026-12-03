@@ -3065,6 +3065,7 @@ dependencies = [
  "eframe",
  "fontdb",
  "freetype-rs",
+ "libz-sys",
  "opener",
  "png",
  "ratatui",
