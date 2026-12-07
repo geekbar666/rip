@@ -64,3 +64,15 @@ pub fn post_json(url: &str, body: &Value) -> Res<Value> {
     let r = agent().post(url).header("Accept", "application/json").send_json(body).map_err(|e| format!("{url}: {e}"))?;
     body_json(r, url)
 }
+
+/// an authorized request with any method and body; returns (status, JSON or Null)
+pub fn send_auth(method: &str, url: &str, bearer: &str, content_type: Option<&str>, body: &[u8]) -> Res<(u16, Value)> {
+    let req = ureq::http::Request::builder().method(method).uri(url)
+        .header("Authorization", format!("Bearer {bearer}")).header("Accept", "application/json");
+    let req = match content_type { Some(c) => req.header("Content-Type", c), None => req };
+    let req = req.body(body.to_vec()).map_err(|e| e.to_string())?;
+    let mut r = agent().run(req).map_err(|e| format!("{url}: {e}"))?;
+    let status = r.status().as_u16();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}

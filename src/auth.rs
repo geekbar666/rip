@@ -21,6 +21,8 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub expires_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub xuid: Option<String>,
     #[serde(default)] pub offline: bool,
+    /// the last skin rip put on the account: "<sha1>:<variant> <texture url Mojang gave it>"
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub rip_skin: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -119,7 +121,7 @@ pub fn login(on_code: impl FnOnce(DeviceCode)) -> Res<Account> {
         skins: prof.get("skins").and_then(|x| x.as_array()).cloned().unwrap_or_default(),
         capes: prof.get("capes").and_then(|x| x.as_array()).cloned().unwrap_or_default(),
         access_token: Some(access), refresh_token: tok.get("refresh_token").and_then(|x| x.as_str()).map(str::to_string),
-        expires_at: Some(expires), xuid: Some(xuid), offline: false,
+        expires_at: Some(expires), xuid: Some(xuid), offline: false, rip_skin: None,
     })
 }
 
@@ -137,6 +139,67 @@ pub fn refresh(a: &Account) -> Res<Account> {
         xuid: if xuid.is_empty() { a.xuid.clone() } else { Some(xuid) },
         ..a.clone()
     })
+}
+
+// ------------------------------------------------------------------ skin + cape on the account
+
+const PROFILE: &str = "https://api.minecraftservices.com/minecraft/profile";
+
+/// what the account's cape should be: one of its Mojang capes (by id), or none showing
+pub enum CapeWant { Mojang(String), Hidden }
+
+fn active_url(prof: &Value, key: &str) -> Option<String> {
+    prof[key].as_array()?.iter().find(|x| x["state"] == "ACTIVE").and_then(|x| x["url"].as_str()).map(str::to_string)
+}
+fn active_id(prof: &Value, key: &str) -> Option<String> {
+    prof[key].as_array()?.iter().find(|x| x["state"] == "ACTIVE").and_then(|x| x["id"].as_str()).map(str::to_string)
+}
+fn check(r: Res<(u16, Value)>, what: &str) -> Res<Value> {
+    let (status, v) = r?;
+    if status == 429 { return Err(format!("Mojang says slow down: {what} later")); }
+    if status >= 400 {
+        let msg = v["errorMessage"].as_str().or(v["error"].as_str()).unwrap_or("");
+        return Err(format!("Couldn't {what} (HTTP {status}{}{msg})", if msg.is_empty() { "" } else { ": " }));
+    }
+    Ok(v)
+}
+
+/// Put a skin (PNG + "slim" / "classic") and cape on a Microsoft account, skipping what's already right.
+/// Returns the account with its new skins / capes and what changed (for the status line).
+pub fn apply_look(a: &Account, skin: Option<(&[u8], &str)>, cape: Option<CapeWant>) -> Res<(Account, Vec<&'static str>)> {
+    let token = a.access_token.as_deref().ok_or("Sign in with Microsoft again")?;
+    let mut prof = check(net::get_json_auth(PROFILE, token), "read your profile")?;
+    let mut a = a.clone();
+    let mut done = vec![];
+    if let Some((png, variant)) = skin {
+        let key = format!("{}:{variant}", sha1_smol::Sha1::from(png).digest());
+        let same = a.rip_skin.as_deref().and_then(|r| r.split_once(' '))
+            .is_some_and(|(k, url)| k == key && active_url(&prof, "skins").as_deref() == Some(url));
+        if !same {
+            let b = "----rip-skin-upload";
+            let mut body = format!("--{b}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\n{variant}\r\n--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n").into_bytes();
+            body.extend_from_slice(png);
+            body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+            prof = check(net::send_auth("POST", &format!("{PROFILE}/skins"), token, Some(&format!("multipart/form-data; boundary={b}")), &body), "upload your skin")?;
+            a.rip_skin = active_url(&prof, "skins").map(|u| format!("{key} {u}"));
+            done.push("skin");
+        }
+    }
+    match cape {
+        Some(CapeWant::Mojang(id)) if active_id(&prof, "capes").as_deref() != Some(&id) => {
+            let body = json!({ "capeId": id }).to_string();
+            prof = check(net::send_auth("PUT", &format!("{PROFILE}/capes/active"), token, Some("application/json"), body.as_bytes()), "set your cape")?;
+            done.push("cape");
+        }
+        Some(CapeWant::Hidden) if active_id(&prof, "capes").is_some() => {
+            prof = check(net::send_auth("DELETE", &format!("{PROFILE}/capes/active"), token, None, &[]), "hide your cape")?;
+            done.push("cape");
+        }
+        _ => {}
+    }
+    if let Some(x) = prof["skins"].as_array() { a.skins = x.clone(); }
+    if let Some(x) = prof["capes"].as_array() { a.capes = x.clone(); }
+    Ok((a, done))
 }
 
 // ------------------------------------------------------------------ md5 (only for offline ids)

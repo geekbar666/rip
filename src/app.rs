@@ -21,7 +21,7 @@ const TEXT_HINTING: bool = true;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target { Draft, Inst(String) }
 #[derive(Clone, Debug)]
-pub enum Field { Name, Version, Loader, LoaderVersion }
+pub enum Field { Name, Version, Loader, LoaderVersion, CapesMod }
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -31,7 +31,7 @@ pub enum Msg {
     CreateInstance, OpenFolder(String), DeleteInstance(String),
     SkinDraftName(String), PickSkin, SkinDraftModel(String), AddSkin,
     SkinModel(String, String), SkinCape(String, String), DeleteSkin(String), SkinTemplate,
-    CapeDraftName(String), PickCape, AddCape, DeleteCape(String), CapeTemplate,
+    CapeDraftName(String), PickCape, AddCape, DeleteCape(String), CapeTemplate, UploadCape(String),
     Font(String), Bg(String), Fg(String), ResetStyle,
     Memory(String), JavaPath(String), JvmArgs(String), Width(String), Height(String),
     SwitchAccount(String), LoginMicrosoft, Offline(String), SignOut,
@@ -59,6 +59,7 @@ enum Ev {
     Picked(&'static str, Option<(String, PathBuf)>),
     Image(String, Option<Img>),
     Say(String),
+    LookSet(Result<Vec<&'static str>, String>),
 }
 
 #[derive(PartialEq)]
@@ -99,6 +100,18 @@ pub struct App {
     script: std::collections::VecDeque<String>,
 }
 
+/// refresh the token if needed, then put skin + cape on the account (one at a time: picks in a row land in order)
+fn put_look(acct: &Account, (file, variant, cape): (PathBuf, String, auth::CapeWant)) -> Result<Vec<&'static str>, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let png = std::fs::read(&file).map_err(|e| format!("Couldn't read {}: {e}", file.display()))?;
+    let a = auth::active().filter(|a| a.id == acct.id).unwrap_or_else(|| acct.clone());
+    let a = auth::refresh(&a)?;
+    let (a, done) = auth::apply_look(&a, Some((&png, &variant)), Some(cape))?;
+    auth::save(a);
+    Ok(done)
+}
+
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// seconds since rip started (message timeouts)
@@ -107,7 +120,7 @@ pub fn clock() -> f64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
-fn blank_draft() -> Instance { Instance { id: String::new(), name: String::new(), version: "1.21.4".into(), loader: "Fabric".into(), loader_version: String::new() } }
+fn blank_draft() -> Instance { Instance { id: String::new(), name: String::new(), version: "1.21.4".into(), loader: "Fabric".into(), loader_version: String::new(), capes_mod: true } }
 fn gb(mb: u32) -> String { format!("{mb} MB ({:.1} GB)", mb as f32 / 1024.0) }
 fn model_of(m: &str) -> &'static str { if m == "classic" { "classic" } else { "slim" } }
 
@@ -238,6 +251,27 @@ impl App {
                     None
                 }
             }
+        } else if let Some(url) = src.strip_prefix("url:") {
+            // a Mojang cape texture (textures.minecraft.net/texture/<hash>): fetched once, kept in capes/
+            let cache = store::data_dir().join("capes").join(format!("_mojang_{}.png", url.rsplit('/').next().unwrap_or("x")));
+            match std::fs::read(&cache).ok().and_then(|b| img::decode(&b).ok()) {
+                Some(i) => Some(i),
+                None => {
+                    if self.fetching.insert(src.to_string()) {
+                        let (key, url) = (src.to_string(), url.replace("http://", "https://"));
+                        self.spawn(move || {
+                            let got = crate::net::get_bytes(&url).ok().and_then(|b| {
+                                let i = img::decode(&b).ok()?;
+                                let _ = std::fs::create_dir_all(cache.parent().unwrap());
+                                let _ = std::fs::write(&cache, &b);
+                                Some(i)
+                            });
+                            Ev::Image(key, got)
+                        });
+                    }
+                    None
+                }
+            }
         } else if src == "builtin_black" { Some(img::plain_cape([0, 0, 0, 255])) }
         else if src == "builtin_white" { Some(img::plain_cape([255, 255, 255, 255])) }
         else { None };
@@ -246,11 +280,38 @@ impl App {
         Some(img)
     }
     fn skin_src(&self, s: &store::Skin) -> String { format!("file:{}", store::data_dir().join("skins").join(&s.file).display()) }
+    /// every cape you can pick: built-in, the ones the Mojang account owns ("mojang:<id>"), then your own
+    fn capes(&self) -> Vec<store::Cape> {
+        let mojang = self.account().filter(|a| !a.offline).map(|a| a.capes.clone()).unwrap_or_default();
+        let mut v = store::builtin_capes();
+        v.extend(mojang.iter().filter_map(|c| Some(store::Cape {
+            id: format!("mojang:{}", c["id"].as_str()?), name: c["alias"].as_str().unwrap_or("Mojang cape").into(),
+            file: String::new(), builtin: true, url: c["url"].as_str().map(str::to_string) })));
+        v.extend(self.st.capes.iter().cloned());
+        v
+    }
     fn cape_src(&self, id: &str) -> Option<String> {
         if id.starts_with("builtin_") { return Some(id.to_string()); }
+        if id.starts_with("mojang:") { return self.capes().into_iter().find(|c| c.id == id).and_then(|c| c.url).map(|u| format!("url:{u}")); }
         self.st.capes.iter().find(|c| c.id == id).map(|c| format!("file:{}", store::data_dir().join("capes").join(&c.file).display()))
     }
-    fn cape_name(&self, id: &str) -> String { self.st.all_capes().into_iter().find(|c| c.id == id).map(|c| c.name).unwrap_or_else(|| "cape".into()) }
+    fn cape_name(&self, id: &str) -> String { self.capes().into_iter().find(|c| c.id == id).map(|c| c.name).unwrap_or_else(|| "cape".into()) }
+
+    /// the look to put on the Microsoft account: the current skin (file, model) and its cape
+    fn look(&self) -> Option<(PathBuf, String, auth::CapeWant)> {
+        let s = self.st.current_skin()?;
+        let cape = match s.cape.as_deref().and_then(|c| c.strip_prefix("mojang:")) {
+            Some(id) => auth::CapeWant::Mojang(id.to_string()),
+            None => auth::CapeWant::Hidden,   // no cape, or one of yours (that one comes from MinecraftCapes)
+        };
+        Some((store::data_dir().join("skins").join(&s.file), model_of(&s.model).to_string(), cape))
+    }
+    /// put the current skin + cape on the signed-in Minecraft account, in the background
+    fn sync_look(&mut self) {
+        let Some(acct) = self.account().cloned().filter(|a| !a.offline) else { return };
+        let Some(look) = self.look() else { return };
+        self.spawn(move || Ev::LookSet(put_look(&acct, look)));
+    }
 
     // ---------------------------------------------------------------- what menu items do
 
@@ -258,7 +319,7 @@ impl App {
         match m {
             Msg::Play => self.start_game(),
             Msg::SelectInstance(id) => { self.st.selected_instance = Some(id); self.save(); }
-            Msg::SelectSkin(id) => { self.st.selected_skin = Some(id); self.save(); }
+            Msg::SelectSkin(id) => { self.st.selected_skin = Some(id); self.save(); self.sync_look(); }
             Msg::Inst(target, field, v) => {
                 let supports_new = |app: &Self, loader: &str, mc: &str| app.supports(loader, mc);
                 let mut d = match &target { Target::Draft => self.draft.clone(), Target::Inst(id) => match self.st.instances.iter().find(|i| &i.id == id) { Some(i) => i.clone(), None => return } };
@@ -272,6 +333,7 @@ impl App {
                     }
                     Field::Loader => { d.loader_version = self.rec_of(&v, &d.version); d.loader = v; }
                     Field::LoaderVersion => d.loader_version = v,
+                    Field::CapesMod => d.capes_mod = v == "on",
                 }
                 match target {
                     Target::Draft => self.draft = d,
@@ -317,8 +379,16 @@ impl App {
                     Err(e) => self.say(e),
                 }
             }
-            Msg::SkinModel(id, m) => { if let Some(s) = self.st.skins.iter_mut().find(|s| s.id == id) { s.model = m; } self.save(); }
-            Msg::SkinCape(id, c) => { if let Some(s) = self.st.skins.iter_mut().find(|s| s.id == id) { s.cape = if c.is_empty() { None } else { Some(c) }; } self.save(); }
+            Msg::SkinModel(id, m) => {
+                if let Some(s) = self.st.skins.iter_mut().find(|s| s.id == id) { s.model = m; }
+                self.save();
+                if self.st.current_skin().is_some_and(|s| s.id == id) { self.sync_look(); }
+            }
+            Msg::SkinCape(id, c) => {
+                if let Some(s) = self.st.skins.iter_mut().find(|s| s.id == id) { s.cape = if c.is_empty() { None } else { Some(c) }; }
+                self.save();
+                if self.st.current_skin().is_some_and(|s| s.id == id) { self.sync_look(); }
+            }
             Msg::DeleteSkin(id) => {
                 if let Some(i) = self.st.skins.iter().position(|s| s.id == id) {
                     let s = self.st.skins.remove(i);
@@ -336,7 +406,7 @@ impl App {
                 match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| store::import_png("capes", &id, &b)) {
                     Ok(file) => {
                         let name = if self.cape_draft.name.trim().is_empty() { fname.trim_end_matches(".png").to_string() } else { self.cape_draft.name.trim().to_string() };
-                        self.st.capes.push(store::Cape { id, name, file, builtin: false });
+                        self.st.capes.push(store::Cape { id, name, file, builtin: false, url: None });
                         self.cape_draft = CapeDraft { name: String::new(), file: None };
                         self.save();
                         self.say("Cape added");
@@ -353,6 +423,7 @@ impl App {
                     self.save();
                 }
             }
+            Msg::UploadCape(id) => self.upload_cape(&id),
             Msg::CapeTemplate => self.save_template("cape-template.png", img::cape_template()),
             Msg::Font(f) => { self.st.theme.font = f; self.save(); }
             Msg::Bg(c) => { self.st.theme.bg = c; self.save(); }
@@ -404,6 +475,20 @@ impl App {
         });
     }
 
+    /// minecraftcapes.net only takes uploads on its website (you verify your account there): put the cape's PNG
+    /// in <data>/upload/<name>.png, open that folder and the site, and the rest is a drag and drop
+    fn upload_cape(&mut self, id: &str) {
+        let name = self.cape_name(id);
+        let Some(img) = self.cape_src(id).and_then(|src| self.image(&src)) else { return self.say("Couldn't read that cape") };
+        let dir = store::data_dir().join("upload");
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " _-".contains(c) { c } else { '_' }).collect();
+        let file = dir.join(format!("{}.png", safe.trim()));
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, img::encode(&img))) { return self.say(e.to_string()); }
+        let _ = opener::open(&dir);
+        let _ = opener::open_browser("https://minecraftcapes.net/");
+        self.say(format!("Upload {} on minecraftcapes.net", file.display()));
+    }
+
     fn save_template(&self, name: &'static str, img: Img) {
         self.spawn(move || {
             match rfd::FileDialog::new().set_file_name(name).add_filter("PNG image", &["png"]).save_file() {
@@ -421,12 +506,30 @@ impl App {
         self.msg = format!("Starting {}…", inst.name);
         self.msg_until = f64::MAX;
         let settings = self.st.settings.clone();
+        let look = self.look();
+        // the cape you see on yourself (MinecraftCapes mod): one of rip's capes as a PNG, or None = the Mojang one / none
+        let local_cape: Option<Option<Vec<u8>>> = (inst.capes_mod && crate::mods::supported(&inst.loader)).then(|| {
+            let c = self.st.current_skin()?.cape.clone().filter(|c| !c.starts_with("mojang:"))?;
+            let src = self.cape_src(&c)?;
+            self.image(&src).map(|i| img::encode(&i))
+        });
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let send = |e: Ev| { let _ = tx.send(e); wake(); };
             let acct = if acct.offline { acct } else {
                 match auth::refresh(&acct) { Ok(a) => { auth::save(a.clone()); a } Err(e) => return send(Ev::Failed(e)) }
             };
+            // the skin / cape picked in rip are what the game shows: make sure the account has them
+            if let (false, Some(l)) = (acct.offline, look) {
+                send(Ev::Progress("Skin…".into()));
+                if let Err(e) = put_look(&acct, l) { send(Ev::Say(e)); }
+            }
+            let acct = auth::active().filter(|a| a.id == acct.id).unwrap_or(acct);
+            if let Some(cape) = &local_cape {
+                send(Ev::Progress("Cape…".into()));
+                let hex = auth::uuid_of(&acct).replace('-', "");
+                if let Some(note) = crate::mods::local_cape(&mc::make_instance_dirs(&inst.id), &hex, &acct.name, cape.as_deref()) { send(Ev::Say(note)); }
+            }
             let a = mc::Auth { name: acct.name.clone(), uuid: auth::uuid_of(&acct), token: if acct.offline { "0".into() } else { acct.access_token.clone().unwrap_or_default() },
                 xuid: acct.xuid.clone().unwrap_or_default(), offline: acct.offline };
             let progress = |stage: &str, done: usize, total: usize| {
@@ -469,6 +572,14 @@ impl App {
             }
             Ev::Image(key, img) => { self.fetching.remove(&key); if let Some(i) = img { self.images.insert(key, Arc::new(i)); } }
             Ev::Say(s) => self.say(s),
+            Ev::LookSet(r) => {
+                self.reload_accounts();
+                match r {
+                    Ok(done) if done.is_empty() => {}
+                    Ok(done) => self.say(format!("{} set on your Minecraft account", if done.len() == 2 { "Skin and cape" } else if done[0] == "skin" { "Skin" } else { "Cape" })),
+                    Err(e) => self.say(e),
+                }
+            }
         }
     }
 
@@ -497,13 +608,19 @@ impl App {
                 Some(_) => Node::info("Loader version", "none found").dim(),
                 None => Node::info("Loader version", "loading…").dim(),
             } };
-        let (t1, t2) = (t.clone(), t.clone());
+        let (t1, t2, t3) = (t.clone(), t.clone(), t.clone());
+        let capes_mod = if crate::mods::supported(&d.loader) {
+            Node::choice("Capes mod", if d.capes_mod { "on" } else { "off" }, vec![("on".into(), "On".into()), ("off".into(), "Off".into())],
+                move |v| Msg::Inst(t3.clone(), Field::CapesMod, v))
+                .help("MinecraftCapes: rip adds it (and Fabric API) to mods at launch, so capes uploaded to minecraftcapes.net show in-game.")
+        } else { Node::info("Capes mod", "needs a mod loader").dim() };
         vec![
             Node::text("Name", &d.name, move |v| Msg::Inst(t1.clone(), Field::Name, v)).placeholder("My instance"),
             Node::list("Version", ver_groups).right(&d.version).no_preview(),
             Node::choice("Mod loader", &d.loader, LOADERS.iter().filter(|l| self.supports(l, &d.version)).map(|l| (l.to_string(), l.to_string())).collect(),
                 move |l| Msg::Inst(t2.clone(), Field::Loader, l)),
             loader_version,
+            capes_mod,
         ]
     }
 
@@ -552,7 +669,7 @@ impl App {
 
         // Skins
         let models = || vec![("slim".to_string(), "Slim".to_string()), ("classic".to_string(), "Classic".to_string())];
-        let all_capes = self.st.all_capes();
+        let all_capes = self.capes();
         let hover_cape = hover_of("skin.cape");
         let draft_panel = self.skin_draft.file.as_ref().map(|(_, p)| Panel::Player { view: "draft".into(), skin: format!("file:{}", p.display()), cape: None,
             slim: self.skin_draft.model != "classic", big: false, spin: 1.5 });
@@ -590,8 +707,13 @@ impl App {
             Node::action("Add", Msg::AddCape).bold().disabled(self.cape_draft.file.is_none()),
         ]).panel(self.cape_draft.file.as_ref().map(|(_, p)| Panel::Flat(format!("file:{}", p.display()))))];
         for c in &all_capes {
-            let kids = if c.builtin { vec![] } else { vec![Node::action("Delete cape", Msg::DeleteCape(c.id.clone()))] };
-            cape_items.push(Node::list(c.name.clone(), kids).key(c.id.clone())
+            let mut kids = vec![];
+            if c.url.is_none() {
+                kids.push(Node::action("Upload to MinecraftCapes", Msg::UploadCape(c.id.clone())).right("↗")
+                    .help("Opens minecraftcapes.net and the folder with this cape's PNG: drag it in there. Shows in-game on instances with the Capes mod on."));
+            }
+            if !c.builtin { kids.push(Node::action("Delete cape", Msg::DeleteCape(c.id.clone()))); }
+            cape_items.push(Node::list(c.name.clone(), kids).key(c.id.clone()).right(if c.url.is_some() { "Mojang" } else { "" })
                 .panel(Some(Panel::Player { view: format!("cape:{}", c.id), skin: wear_skin.clone(), cape: self.cape_src(&c.id), slim: wear_slim, big: false, spin: 0.8 })));
         }
         cape_items.push(Node::action("Download template", Msg::CapeTemplate).dim());

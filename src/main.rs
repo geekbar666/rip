@@ -9,7 +9,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("dry") {
         let inst = store::Instance { id: "dry-run".into(), name: "dry run".into(), version: args.get(2).cloned().unwrap_or("1.21.4".into()),
-            loader: args.get(3).cloned().unwrap_or("Vanilla".into()), loader_version: args.get(4).cloned().unwrap_or_default() };
+            loader: args.get(3).cloned().unwrap_or("Vanilla".into()), loader_version: args.get(4).cloned().unwrap_or_default(), capes_mod: true };
         let auth = mc::Auth { name: "Tester".into(), uuid: "00000000-0000-0000-0000-000000000000".into(), token: "0".into(), xuid: String::new(), offline: true };
         let last = std::sync::Mutex::new(String::new());
         let r = mc::launch(&inst, &store::Settings::default(), &auth, &|s, d, t| {

@@ -6,6 +6,7 @@ pub mod fonts;
 pub mod ftraster;
 pub mod img;
 pub mod mc;
+pub mod mods;
 pub mod net;
 pub mod picker;
 pub mod skin3d;

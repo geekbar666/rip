@@ -15,7 +15,10 @@ pub struct Instance {
     pub version: String,
     pub loader: String,
     #[serde(default)] pub loader_version: String,
+    /// put the MinecraftCapes mod (+ Fabric API) in mods/ at launch, so capes from minecraftcapes.net show in-game
+    #[serde(default = "yes")] pub capes_mod: bool,
 }
+fn yes() -> bool { true }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Skin {
@@ -33,6 +36,7 @@ pub struct Cape {
     pub name: String,
     #[serde(default)] pub file: String,             // in <data>/capes; empty for the built-in ones
     #[serde(skip)] pub builtin: bool,
+    #[serde(skip)] pub url: Option<String>,         // a cape the Mojang account owns: its texture
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -69,7 +73,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            instances: vec![Instance { id: "default".into(), name: "Fabric 1.21.4".into(), version: "1.21.4".into(), loader: "Fabric".into(), loader_version: String::new() }],
+            instances: vec![Instance { id: "default".into(), name: "Fabric 1.21.4".into(), version: "1.21.4".into(), loader: "Fabric".into(), loader_version: String::new(), capes_mod: true }],
             selected_instance: Some("default".into()),
             skins: vec![], selected_skin: None, capes: vec![],
             settings: Settings::default(), theme: Theme::default(),
@@ -79,8 +83,8 @@ impl Default for State {
 
 pub fn builtin_capes() -> Vec<Cape> {
     vec![
-        Cape { id: "builtin_black".into(), name: "Black".into(), file: String::new(), builtin: true },
-        Cape { id: "builtin_white".into(), name: "White".into(), file: String::new(), builtin: true },
+        Cape { id: "builtin_black".into(), name: "Black".into(), file: String::new(), builtin: true, url: None },
+        Cape { id: "builtin_white".into(), name: "White".into(), file: String::new(), builtin: true, url: None },
     ]
 }
 

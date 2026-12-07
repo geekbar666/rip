@@ -437,6 +437,9 @@ pub fn launch(inst: &crate::store::Instance, opts: &crate::store::Settings, auth
         else { ensure_java(v["javaVersion"]["component"].as_str().unwrap_or("jre-legacy"), progress)? };
 
     let game_dir = make_instance_dirs(&inst.id);
+    progress("Mods", 1, 1);
+    let want: &[&str] = if inst.capes_mod { &[crate::mods::MINECRAFTCAPES] } else { &[] };
+    let mods_note = crate::mods::sync(&game_dir, &inst.version, &inst.loader, want);
     let natives_dir = root().join("natives").join(&inst.version);
     let _ = std::fs::create_dir_all(&natives_dir);
     for n in &natives { unzip(&n.jar, &natives_dir, &n.exclude)?; }
@@ -480,10 +483,12 @@ pub fn launch(inst: &crate::store::Instance, opts: &crate::store::Settings, auth
     let log_path = game_dir.join("launcher.log");
     if dry_run {
         let shown: Vec<String> = args.iter().enumerate().map(|(i, a)| if i > 0 && args[i - 1] == "--accessToken" { "<token>".into() } else { a.clone() }).collect();
-        let _ = std::fs::write(&log_path, format!("{}\n{}\n", p(&java), shown.join("\n")));
+        let note = mods_note.map(|n| format!("[rip] {n}\n")).unwrap_or_default();
+        let _ = std::fs::write(&log_path, format!("{note}{}\n{}\n", p(&java), shown.join("\n")));
         return Err("dry run".into());
     }
-    let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    let mut log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    if let Some(n) = &mods_note { use std::io::Write; let _ = writeln!(log, "[rip] {n}"); }
     let mut cmd = std::process::Command::new(&java);
     cmd.args(&args).current_dir(&game_dir).stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
