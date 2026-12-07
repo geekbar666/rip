@@ -94,7 +94,7 @@ pub struct App {
     fetching: HashSet<String>,
     flat: HashMap<String, egui::TextureHandle>,
     views: HashMap<String, (f32, f32)>,
-    spins: HashMap<String, (f32, f32)>,   // previews: (shown since, last drawn)
+    spins: HashMap<String, (f32, u64)>,   // previews: (shown since, frame last drawn in)
     applied_font: String,
     script: std::collections::VecDeque<String>,
 }
@@ -648,10 +648,13 @@ impl App {
                 let cape_img = cape.as_ref().and_then(|s| self.image(s).map(|i| (i, s.clone())));
                 let t = ui.input(|i| i.time) as f32;
                 // every preview starts head-on each time it appears, like a fresh skinview3d viewer in the Electron version
-                let seen = self.spins.entry(view.clone()).or_insert((t, t));
-                let fresh = t - seen.1 > 0.25;
+                // (counted in frames, not seconds: the still Play preview only redraws when something happens,
+                // so a pause while you look at it isn't it reappearing)
+                let frame = ui.ctx().cumulative_pass_nr();
+                let seen = self.spins.entry(view.clone()).or_insert((t, frame));
+                let fresh = frame > seen.1 + 1;
                 if fresh { seen.0 = t; }
-                seen.1 = t;
+                seen.1 = frame;
                 let since = seen.0;
                 let (yaw, pitch) = if *spin > 0.0 {
                     // then turns at `spin` rad/s (skinview3d's autoRotateSpeed)
@@ -721,7 +724,7 @@ impl eframe::App for App {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(if k == "wait" { 400 } else { 60 }));
         }
         let now = clock();
-        if self.msg_until.is_finite() && self.msg_until > now { ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(self.msg_until - now)); }
+        if self.msg_until < now + 3600.0 && self.msg_until > now { ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(self.msg_until - now)); }
 
         // font: the chosen one, or the one highlighted in Settings › Style › Font
         let font = self.tui.hover.as_ref().filter(|h| h.0 == "style.font").map(|h| h.1.clone()).unwrap_or_else(|| self.st.theme.font.clone());
